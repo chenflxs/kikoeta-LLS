@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/style.css">
   <script defer src="/shared.js"></script>
   <script defer src="/updates.js"></script>
+  <script defer src="/zip.js"></script>
   <script defer src="/library.js"></script>
 </head>
 <body data-view="library">
@@ -56,16 +57,13 @@
               </form>
               <form id="zip-form" hidden>
                 <label>选择压缩包<input name="archive" type="file" accept=".zip,application/zip" multiple required></label>
-                <p class="field-help">自动识别 RJ、VJ、BJ 作品目录及内嵌 ZIP；单包最大 512 MiB。</p>
-                <div class="zip-conflict-field"><span id="zip-conflict-caption">已有同名歌词</span><div id="zip-conflict-select" class="zip-conflict-select">
-                  <select name="conflict" tabindex="-1" aria-hidden="true" hidden><option value="follow">跟随设置（默认）</option><option value="skip">跳过已有文件</option><option value="overwrite">覆盖已有文件</option></select>
-                  <button id="zip-conflict-trigger" class="zip-conflict-trigger" type="button" aria-labelledby="zip-conflict-caption zip-conflict-value" aria-haspopup="listbox" aria-expanded="false" aria-controls="zip-conflict-menu"><span id="zip-conflict-value">跟随设置（默认）</span><span class="select-chevron" aria-hidden="true"></span></button>
-                  <div id="zip-conflict-menu" class="zip-conflict-menu" role="listbox" aria-label="已有同名歌词处理方式" hidden>
-                    <button type="button" role="option" data-value="follow" aria-selected="true"><span>跟随设置</span><small>使用设置中的处理方式</small></button>
-                    <button type="button" role="option" data-value="skip" aria-selected="false"><span>跳过已有文件</span><small>保留歌词库中的现有文件</small></button>
-                    <button type="button" role="option" data-value="overwrite" aria-selected="false"><span>覆盖已有文件</span><small>用压缩包中的歌词替换现有文件</small></button>
-                  </div>
-                </div></div>
+                <p class="field-help">优先浏览器本地解压并分批上传，自动识别 RJ、VJ、BJ 作品目录及内嵌 ZIP；单包最大 512 MiB。</p>
+                <label>已有同名歌词
+                  <select name="conflict">
+                    <option value="skip">跳过已有文件</option>
+                    <option value="overwrite">覆盖已有文件</option>
+                  </select>
+                </label>
                 <label class="check"><input name="isAi" type="checkbox"> 导入的歌词标记为 AI</label>
                 <button class="primary-button" type="submit">批量导入</button>
               </form>

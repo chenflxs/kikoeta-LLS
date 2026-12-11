@@ -130,7 +130,7 @@ async function extract(file, sourceName, inheritedIds, depth, state) {
       if (!entry) break;
       const rawName = found.names[index++];
       const clean = safeName(rawName);
-      if (!clean || rawName.endsWith('/')) { state.ignored++; continue; }
+      if (!clean || rawName.endsWith('/') || rawName.endsWith('\\')) { state.ignored++; continue; }
       const nested = path.posix.extname(clean).toLowerCase() === '.zip';
       const output = nested ? null : outputPath(clean, ids);
       if (!nested && !output) { state.ignored++; continue; }

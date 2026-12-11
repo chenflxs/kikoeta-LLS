@@ -23,6 +23,7 @@ const STATIC_FILES = {
   '/settings.js': ['settings.js', 'text/javascript; charset=utf-8'],
   '/shared.js': ['shared.js', 'text/javascript; charset=utf-8'],
   '/updates.js': ['updates.js', 'text/javascript; charset=utf-8'],
+  '/zip.js': ['zip.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
   '/logo.png': ['logo.png', 'image/png'],
 };
@@ -94,9 +95,11 @@ function createTranslHandler(library, translAuth) {
       if (!id || !Array.isArray(data.files) || !data.files.length || data.files.length > 256) return json(response, 400, { error: 'invalid_file' });
       let total = 0;
       const files = [];
+      const seen = new Set();
       for (const file of data.files) {
-        if (!file || !relativePath(file.relativePath) || typeof file.content !== 'string' ||
+        if (!file || !relativePath(file.relativePath) || seen.has(file.relativePath) || typeof file.content !== 'string' ||
             !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(file.content)) return json(response, 400, { error: 'invalid_file' });
+        seen.add(file.relativePath);
         const bytes = Buffer.from(file.content, 'base64');
         total += bytes.length;
         if (!bytes.length || bytes.length > MAX_FILE_BYTES || total > 32 * 1024 * 1024) return json(response, 413, { error: 'work_full' });
@@ -112,7 +115,9 @@ function createTranslHandler(library, translAuth) {
   };
 }
 
-async function bodyJson(request, limit) {
+async function readBody(request, limit) {
+  const declared = Number(request.headers['content-length']);
+  if (Number.isFinite(declared) && declared > limit) throw new Error('body_too_large');
   let size = 0;
   const chunks = [];
   for await (const chunk of request) {
@@ -120,13 +125,58 @@ async function bodyJson(request, limit) {
     if (size > limit) throw new Error('body_too_large');
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks);
+}
+
+async function bodyJson(request, limit) {
+  const buffer = await readBody(request, limit);
   let data;
-  try { data = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new Error('invalid_json'); }
+  try { data = JSON.parse(buffer.toString('utf8')); } catch { throw new Error('invalid_json'); }
   if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('invalid_json');
   return data;
 }
 
+const MAX_BATCH_BYTES = MAX_FILE_BYTES + 4 * 1024 * 1024;
+const MAX_BATCH_FILES = 256;
+
+async function handleAdminBatchImport(request, response, library) {
+  const contentType = String(request.headers['content-type'] || '').split(';')[0].trim();
+  if (contentType !== 'application/octet-stream') return json(response, 400, { error: 'invalid_file' });
+  const body = await readBody(request, MAX_BATCH_BYTES);
+  if (body.length < 5) return json(response, 400, { error: 'invalid_file' });
+  const metaLength = body.readUInt32BE(0);
+  if (metaLength < 2 || metaLength > body.length - 4) return json(response, 400, { error: 'invalid_file' });
+  let data;
+  try {
+    data = JSON.parse(body.subarray(4, 4 + metaLength).toString('utf8'));
+  } catch {
+    return json(response, 400, { error: 'invalid_file' });
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return json(response, 400, { error: 'invalid_file' });
+  const conflict = data.conflict === 'overwrite' ? 'overwrite' : data.conflict === 'skip' ? 'skip' : null;
+  if (!conflict || (data.isAi !== undefined && typeof data.isAi !== 'boolean')) {
+    return json(response, 400, { error: 'invalid_file' });
+  }
+  if (!Array.isArray(data.files) || !data.files.length || data.files.length > MAX_BATCH_FILES) {
+    return json(response, 400, { error: 'invalid_file' });
+  }
+  const entries = [];
+  let offset = 4 + metaLength;
+  for (const file of data.files) {
+    const id = workId(file?.workId);
+    const rel = relativePath(file?.relativePath);
+    const size = file?.size;
+    if (!id || !rel || !Number.isInteger(size) || size < 1 || size > MAX_FILE_BYTES ||
+        offset + size > body.length) return json(response, 400, { error: 'invalid_file' });
+    entries.push({ id, rel, bytes: body.subarray(offset, offset + size), size });
+    offset += size;
+  }
+  if (offset !== body.length) return json(response, 400, { error: 'invalid_file' });
+  return json(response, 200, await library.importBatch(entries, { conflict, isAi: data.isAi === true }));
+}
+
 function sameOrigin(request) {
+  if (request.headers['sec-fetch-site'] === 'cross-site') return false;
   const origin = request.headers.origin;
   if (!origin) return true;
   try { return new URL(origin).host === request.headers.host; } catch { return false; }
@@ -199,18 +249,28 @@ function createAdminHandler(library, options = {}) {
 
       if (route === '/api/login' && request.method === 'POST') {
         const ip = options.clientAddress?.(request.socket) || request.socket.remoteAddress || 'unknown';
+        const now = Date.now();
         const state = attempts.get(ip);
-        if (state && state.until > Date.now() && state.count >= 5) return json(response, 429, { error: 'too_many_attempts' });
-        attempts.set(ip, { count: state && state.until > Date.now() ? state.count + 1 : 1, until: Date.now() + 15 * 60 * 1000 });
+        if (state && state.until > now && state.count >= 5) return json(response, 429, { error: 'too_many_attempts' });
         const data = await bodyJson(request, 2048);
+        if (typeof data.user !== 'string' || !data.user || typeof data.password !== 'string' || !data.password) {
+          return json(response, 400, { error: 'invalid_credentials' });
+        }
+        for (const [key, value] of attempts) {
+          if (value.until <= now) attempts.delete(key);
+        }
+        attempts.set(ip, { count: state && state.until > now ? state.count + 1 : 1, until: now + 15 * 60 * 1000 });
         const passwordCheck = await credentials.verify(data.password);
         if (!equalStrings(data.user, credentials.user) || !passwordCheck.valid || passwordCheck.version !== credentials.version) {
           return json(response, 401, { error: 'invalid_credentials' });
         }
         attempts.delete(ip);
+        for (const [key, value] of sessions) {
+          if (value.expires <= now || value.credentialVersion !== credentials.version) sessions.delete(key);
+        }
         const token = crypto.randomBytes(32).toString('hex');
         const csrf = crypto.randomBytes(32).toString('hex');
-        sessions.set(token, { csrf, expires: Date.now() + SESSION_MS, credentialVersion: credentials.version });
+        sessions.set(token, { csrf, expires: now + SESSION_MS, credentialVersion: credentials.version });
         response.setHeader('Set-Cookie', `${cookie.replace('lls_session=', `lls_session=${token}`)}; Max-Age=${SESSION_MS / 1000}`);
         return json(response, 200, { user: credentials.user, csrf, mustChangePassword: credentials.mustChangePassword });
       }
@@ -218,7 +278,7 @@ function createAdminHandler(library, options = {}) {
       const authenticated = sessionFor(request);
       if (!authenticated) return json(response, 401, { error: 'unauthorized' });
       if (route === '/api/session' && request.method === 'GET') return json(response, 200, { user: credentials.user, csrf: authenticated.session.csrf, mustChangePassword: credentials.mustChangePassword, version: currentVersion });
-      if (request.method !== 'GET' && request.headers['x-lls-csrf'] !== authenticated.session.csrf) return json(response, 403, { error: 'forbidden' });
+      if (request.method !== 'GET' && !equalStrings(request.headers['x-lls-csrf'] || '', authenticated.session.csrf)) return json(response, 403, { error: 'forbidden' });
       if (route === '/api/logout' && request.method === 'POST') {
         sessions.delete(authenticated.value);
         response.setHeader('Set-Cookie', `${cookie}; Max-Age=0`);
@@ -236,10 +296,13 @@ function createAdminHandler(library, options = {}) {
         return json(response, 200, await checkUpdates({ force }));
       }
       if (route === '/api/import/jobs' && request.method === 'POST') {
+        const now = Date.now();
         for (const [id, job] of importJobs) {
-          if (job.updatedAt < Date.now() - 24 * 60 * 60 * 1000) importJobs.delete(id);
-          else if (job.state === 'queued' && job.updatedAt < Date.now() - 2 * 60 * 1000) {
-            job.state = 'error'; job.error = 'upload_interrupted'; job.updatedAt = Date.now();
+          if (job.updatedAt < now - 24 * 60 * 60 * 1000) importJobs.delete(id);
+          else if (job.state === 'queued' && job.updatedAt < now - 2 * 60 * 1000) {
+            job.state = 'error'; job.error = 'upload_interrupted'; job.updatedAt = now;
+          } else if (['uploading', 'processing'].includes(job.state) && job.updatedAt < now - 15 * 60 * 1000) {
+            job.state = 'error'; job.error = 'upload_interrupted'; job.updatedAt = now;
           }
         }
         const active = [...importJobs.values()].filter((job) => job.owner === authenticated.value && ['queued', 'uploading', 'processing'].includes(job.state));
@@ -286,6 +349,9 @@ function createAdminHandler(library, options = {}) {
         await library.save(id, rel, bytes, data.isAi === true);
         return json(response, 200, { ok: true });
       }
+      if (route === '/api/import/batch' && request.method === 'POST') {
+        return await handleAdminBatchImport(request, response, library);
+      }
       if (route === '/api/import/zip' && request.method === 'POST') {
         const url = new URL(request.url, 'http://localhost');
         const jobId = url.searchParams.get('job');
@@ -299,10 +365,15 @@ function createAdminHandler(library, options = {}) {
           if (job) { job.state = 'error'; job.error = 'invalid_file'; job.updatedAt = Date.now(); }
           return json(response, 400, { error: 'invalid_file' });
         }
+        const declared = Number(request.headers['content-length']);
+        if (Number.isFinite(declared) && declared > MAX_UPLOAD_BYTES) {
+          if (job) { job.state = 'error'; job.error = 'body_too_large'; job.updatedAt = Date.now(); }
+          return json(response, 413, { error: 'body_too_large' });
+        }
         if (job) {
           job.name = name;
           job.state = 'uploading';
-          job.total = Number(request.headers['content-length']) || 0;
+          job.total = Number.isFinite(declared) ? declared : 0;
           job.updatedAt = Date.now();
         }
         const tempDir = await fs.mkdtemp(path.join(library.dataDir, 'zip-import-'));

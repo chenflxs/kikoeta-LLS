@@ -1,6 +1,8 @@
 (function () {
-const { request, notice, setCsrf, ensureSession, setTheme } = window.LLS;
-const preferenceForm = document.getElementById('preferences-form');
+'use strict';
+
+const { $, storage, request, notice, setCsrf, ensureSession, switchTheme } = window.LLS;
+const preferenceForm = $('preferences-form');
 
 function accountErrorMessage(code) {
   return {
@@ -11,7 +13,7 @@ function accountErrorMessage(code) {
   }[code] || code;
 }
 
-document.getElementById('username-form').addEventListener('submit', async (event) => {
+$('username-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const button = form.querySelector('button[type="submit"]');
@@ -19,17 +21,17 @@ document.getElementById('username-form').addEventListener('submit', async (event
   try {
     const result = await request('username', 'POST', { newUser: form.elements.newUser.value, currentPassword: form.elements.currentPassword.value });
     setCsrf(result.csrf);
-    document.getElementById('current-user').textContent = result.user;
+    $('current-user').textContent = result.user;
     form.reset();
     notice('账号已更新，其他设备需要重新登录。');
-  } catch (error) { notice(`修改账号失败：${accountErrorMessage(error.message)}`); }
+  } catch (error) { notice(`修改账号失败：${accountErrorMessage(error.message)}`, 'error'); }
   finally { button.disabled = false; }
 });
 
-document.getElementById('settings-password-form').addEventListener('submit', async (event) => {
+$('settings-password-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
-  if (form.elements.newPassword.value !== form.elements.confirmPassword.value) return notice('两次输入的新密码不一致。');
+  if (form.elements.newPassword.value !== form.elements.confirmPassword.value) return notice('两次输入的新密码不一致。', 'error');
   const button = form.querySelector('button[type="submit"]');
   button.disabled = true;
   try {
@@ -37,40 +39,37 @@ document.getElementById('settings-password-form').addEventListener('submit', asy
     setCsrf(result.csrf);
     form.reset();
     notice('密码已更新，其他设备需要重新登录。');
-  } catch (error) { notice(`修改密码失败：${accountErrorMessage(error.message)}`); }
+  } catch (error) { notice(`修改密码失败：${accountErrorMessage(error.message)}`, 'error'); }
   finally { button.disabled = false; }
 });
 
-let zipDefaults = { conflict: 'skip', isAi: false };
-try {
-  const conflict = localStorage.getItem('lls-zip-conflict');
-  if (conflict === 'skip' || conflict === 'overwrite') zipDefaults.conflict = conflict;
-  zipDefaults.isAi = localStorage.getItem('lls-zip-ai') === 'true';
-} catch { /* Local storage may be unavailable. */ }
+let zipDefaults = {
+  conflict: storage.get('lls-zip-conflict') === 'overwrite' ? 'overwrite' : 'skip',
+  isAi: storage.get('lls-zip-ai') === 'true',
+};
 preferenceForm.elements.conflict.value = zipDefaults.conflict;
 preferenceForm.elements.isAi.checked = zipDefaults.isAi;
 preferenceForm.addEventListener('submit', (event) => {
   event.preventDefault();
-  setTheme(preferenceForm.elements.theme.value);
+  const theme = preferenceForm.elements.theme.value;
+  switchTheme(theme);
   zipDefaults = { conflict: preferenceForm.elements.conflict.value, isAi: preferenceForm.elements.isAi.checked };
-  try {
-    localStorage.setItem('lls-theme', preferenceForm.elements.theme.value);
-    localStorage.setItem('lls-zip-conflict', zipDefaults.conflict);
-    localStorage.setItem('lls-zip-ai', String(zipDefaults.isAi));
-    notice('使用偏好已保存到当前浏览器。');
-  } catch { notice('浏览器禁止本地存储，偏好仅在当前页面有效。'); }
+  storage.set('lls-theme', theme);
+  storage.set('lls-zip-conflict', zipDefaults.conflict);
+  storage.set('lls-zip-ai', String(zipDefaults.isAi));
+  notice('使用偏好已保存到当前浏览器。');
 });
 
 const translKeyInput = document.querySelector('#transl-key-form [name="key"]');
+function maskTranslKeyInput() {
+  translKeyInput.type = 'password';
+  const button = $('transl-show-key');
+  button.textContent = '显示密钥';
+  button.setAttribute('aria-pressed', 'false');
+}
 function clearTranslKeyInput() {
   translKeyInput.value = '';
   maskTranslKeyInput();
-}
-function maskTranslKeyInput() {
-  translKeyInput.type = 'password';
-  const button = document.getElementById('transl-show-key');
-  button.textContent = '显示密钥';
-  button.setAttribute('aria-pressed', 'false');
 }
 
 let translAuthMode = 'password';
@@ -78,15 +77,15 @@ function setTranslAuthMode(mode) {
   if (mode !== 'password' && mode !== 'key') return;
   if (translAuthMode === 'key' && mode !== 'key') maskTranslKeyInput();
   translAuthMode = mode;
-  document.getElementById('transl-password-form').hidden = mode !== 'password';
-  document.getElementById('transl-key-form').hidden = mode !== 'key';
+  $('transl-password-form').hidden = mode !== 'password';
+  $('transl-key-form').hidden = mode !== 'key';
   for (const [id, selected] of [['transl-mode-password', mode === 'password'], ['transl-mode-key', mode === 'key']]) {
-    document.getElementById(id).setAttribute('aria-pressed', String(selected));
+    $(id).setAttribute('aria-pressed', String(selected));
   }
 }
-document.getElementById('transl-mode-password').addEventListener('click', () => setTranslAuthMode('password'));
-document.getElementById('transl-mode-key').addEventListener('click', () => setTranslAuthMode('key'));
-document.getElementById('transl-show-key').addEventListener('click', (event) => {
+$('transl-mode-password').addEventListener('click', () => setTranslAuthMode('password'));
+$('transl-mode-key').addEventListener('click', () => setTranslAuthMode('key'));
+$('transl-show-key').addEventListener('click', (event) => {
   const showing = translKeyInput.type === 'password';
   translKeyInput.type = showing ? 'text' : 'password';
   event.currentTarget.textContent = showing ? '隐藏密钥' : '显示密钥';
@@ -94,11 +93,11 @@ document.getElementById('transl-show-key').addEventListener('click', (event) => 
 });
 
 function showTranslAuthStatus(data) {
-  document.getElementById('transl-auth-status').textContent = data.hasPassword
+  $('transl-auth-status').textContent = data.hasPassword
     ? `当前启用：账号密码（${data.username}）`
     : data.hasKey ? '当前启用：密钥' : '当前未配置上传验证';
-  document.getElementById('transl-clear-password').disabled = !data.hasPassword;
-  document.getElementById('transl-clear-key').disabled = !data.hasKey;
+  $('transl-clear-password').disabled = !data.hasPassword;
+  $('transl-clear-key').disabled = !data.hasKey;
   document.querySelector('#transl-password-form [name="username"]').value = data.username || '';
   if (data.hasKey) {
     setTranslAuthMode('key');
@@ -125,7 +124,7 @@ async function updateTranslAuth(data) {
   notice(result.hasKey ? '密钥已保存，可在此页面随时显示并复制到 Kikoeta Transl；之后重新打开设置也会自动载入。' : 'Transl 上传授权已更新。');
 }
 
-document.getElementById('transl-password-form').addEventListener('submit', async (event) => {
+$('transl-password-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const button = form.querySelector('button[type="submit"]');
@@ -133,17 +132,17 @@ document.getElementById('transl-password-form').addEventListener('submit', async
   try {
     await updateTranslAuth({ action: 'set_password', username: form.elements.username.value, password: form.elements.password.value });
     form.elements.password.value = '';
-  } catch (error) { notice(`保存上传账号失败：${error.message}`); }
+  } catch (error) { notice(`保存上传账号失败：${error.message}`, 'error'); }
   finally { button.disabled = false; }
 });
 
-document.getElementById('transl-key-form').addEventListener('submit', async (event) => {
+$('transl-key-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const button = form.querySelector('button[type="submit"]');
   button.disabled = true;
   try { await updateTranslAuth({ action: 'set_key', key: form.elements.key.value }); }
-  catch (error) { notice(`保存密钥失败：${error.message}`); }
+  catch (error) { notice(`保存密钥失败：${error.message}`, 'error'); }
   finally { button.disabled = false; }
 });
 
@@ -152,11 +151,11 @@ for (const [id, action] of [
   ['transl-clear-key', 'clear_key'],
   ['transl-clear-password', 'clear_password'],
 ]) {
-  document.getElementById(id).addEventListener('click', async (event) => {
+  $(id).addEventListener('click', async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
     try { await updateTranslAuth({ action }); }
-    catch (error) { notice(`更新 Transl 授权失败：${error.message}`); }
+    catch (error) { notice(`更新 Transl 授权失败：${error.message}`, 'error'); }
     finally { if (action === 'generate_key') button.disabled = false; }
   });
 }
@@ -164,7 +163,7 @@ for (const [id, action] of [
 ensureSession().then((session) => {
   if (!session) return;
   window.LLSUpdates.initialize(session.version);
-  document.getElementById('current-user').textContent = session.user;
-  refreshTranslAuth().catch((error) => notice(`读取 Transl 授权失败：${error.message}`));
+  $('current-user').textContent = session.user;
+  refreshTranslAuth().catch((error) => notice(`读取 Transl 授权失败：${error.message}`, 'error'));
 });
 })();

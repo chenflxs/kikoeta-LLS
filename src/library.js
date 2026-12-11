@@ -18,6 +18,9 @@ function relativePath(value) {
   if (parts.some((part) => /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part))) return null;
   return EXTENSIONS.has(path.posix.extname(value).toLowerCase()) ? value : null;
 }
+function queryTerm(value) {
+  return value.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
 function fileInfo(row) {
   return { relativePath: row.relative_path, name: path.posix.basename(row.relative_path), extension: path.posix.extname(row.relative_path).toLowerCase(), isAi: row.is_ai === 1 };
 }
@@ -100,7 +103,7 @@ class Library {
     const row = this.db.prepare('SELECT COUNT(*) AS work_count, COALESCE(SUM(file_count), 0) AS file_count FROM works WHERE file_count > 0').get();
     return { workCount: row.work_count, fileCount: row.file_count };
   }
-  async workPage({ after = '', query = '', limit = 50 } = {}) {
+  async workPage({ after = '', query = '', limit = 50, withStats = !after } = {}) {
     if (typeof after !== 'string' || after.length > 64 || typeof query !== 'string' || query.length > 128 || !Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error('invalid_query');
     const q = query.trim();
     let rows;
@@ -110,14 +113,23 @@ class Library {
       const prefix = q.toUpperCase();
       rows = this.db.prepare('SELECT work_id, file_count, ai_count FROM works WHERE file_count > 0 AND work_id > ? AND work_id >= ? AND work_id < ? ORDER BY work_id LIMIT ?').all(after, prefix, prefix + '\uffff', limit + 1);
     } else {
-      const needle = q.toLowerCase();
-      rows = this.db.prepare(`SELECT w.work_id, w.file_count, w.ai_count FROM works AS w WHERE w.file_count > 0 AND w.work_id > ? AND
-        (instr(lower(w.work_id), ?) > 0 OR EXISTS (SELECT 1 FROM files AS f WHERE f.work_id = w.work_id AND instr(lower(f.relative_path), ?) > 0))
-        ORDER BY w.work_id LIMIT ?`).all(after, needle, needle, limit + 1);
+      const terms = queryTerm(q);
+      if (!terms.length) {
+        const needle = q.toLowerCase();
+        rows = this.db.prepare(`SELECT w.work_id, w.file_count, w.ai_count FROM works AS w WHERE w.file_count > 0 AND w.work_id > ? AND
+          (instr(lower(w.work_id), ?) > 0 OR EXISTS (SELECT 1 FROM files AS f WHERE f.work_id = w.work_id AND instr(lower(f.relative_path), ?) > 0))
+          ORDER BY w.work_id LIMIT ?`).all(after, needle, needle, limit + 1);
+      } else {
+        const clauses = terms.map(() =>
+          '(instr(lower(w.work_id), ?) > 0 OR EXISTS (SELECT 1 FROM files AS f WHERE f.work_id = w.work_id AND instr(lower(f.relative_path), ?) > 0))').join(' AND ');
+        const bindings = terms.flatMap((term) => [term, term]);
+        rows = this.db.prepare(`SELECT w.work_id, w.file_count, w.ai_count FROM works AS w WHERE w.file_count > 0 AND w.work_id > ? AND ${clauses} ORDER BY w.work_id LIMIT ?`)
+          .all(after, ...bindings, limit + 1);
+      }
     }
     const hasMore = rows.length > limit;
     const works = rows.slice(0, limit).map(workInfo);
-    return { works, nextCursor: hasMore ? works.at(-1).workId : null, ...(await this.stats()) };
+    return { works, nextCursor: hasMore ? works.at(-1).workId : null, ...(withStats ? await this.stats() : {}) };
   }
   async lyrics(id) {
     id = workId(id);
@@ -187,7 +199,9 @@ class Library {
         }
         const oldSize = state.sizes.get(rel);
         if (oldSize !== undefined && conflict === 'skip' || oldSize === undefined && state.count >= MAX_FILES_PER_WORK || state.bytes - (oldSize || 0) + item.size > MAX_WORK_BYTES) { result.skipped++; continue; }
-        const bytes = await fs.readFile(item.path);
+        const bytes = item.bytes !== undefined
+          ? (Buffer.isBuffer(item.bytes) ? item.bytes : Buffer.from(item.bytes))
+          : await fs.readFile(item.path);
         if (bytes.length !== item.size) throw new Error('invalid_file');
         if (batchBytes + bytes.length > 32 * 1024 * 1024) flush();
         batch.push({ id, rel, bytes }); batchBytes += bytes.length;
@@ -222,4 +236,4 @@ class Library {
   }
 }
 
-module.exports = { Library, workId, relativePath, MAX_FILE_BYTES };
+module.exports = { Library, workId, relativePath, MAX_FILE_BYTES, MAX_FILES_PER_WORK, MAX_WORK_BYTES };
