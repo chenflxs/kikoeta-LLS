@@ -36,7 +36,7 @@
 | Transl 健康检查 `GET /api/v1/health` | 无需认证或自定义请求头 |
 | Transl 上传 `POST /api/v1/lyrics` | `Content-Type: application/json`，以及 `Authorization: Bearer <12 位密钥>` 或 `Authorization: Basic <Base64(用户名:密码)>` |
 | 管理登录 `POST /api/login` | `Content-Type: application/json`，请求体字段为 `user` 和 `password` |
-| 管理 API（登录后） | `Cookie: lls_session=<会话令牌>`，非 GET 请求另带 `X-LLS-CSRF: <令牌>`。有 JSON 请求体时使用 `Content-Type: application/json`，ZIP 导入使用 `Content-Type: application/zip` |
+| 管理 API（登录后） | `Cookie: lls_session=<会话令牌>`，非 GET 请求另带 `X-LLS-CSRF: <令牌>`。有 JSON 请求体时使用 `Content-Type: application/json`，整包 ZIP 导入使用 `Content-Type: application/zip`，分批二进制导入（`/api/import/batch`）使用 `Content-Type: application/octet-stream` |
 
 ## 网页管理与反向代理
 
